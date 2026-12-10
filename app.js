@@ -3,15 +3,21 @@
 'use strict';
 
 const MODELS = [
-  // id Open-Meteo, libellé, poids (fiabilité à courte échéance pour la pluie locale)
-  ['meteofrance_arome_france_hd', 'AROME HD 1,3 km (Météo-France)', 3],
-  ['meteofrance_arome_france', 'AROME 2,5 km (Météo-France)', 2],
-  ['icon_d2', 'ICON-D2 2 km (DWD)', 2],
-  ['meteofrance_arpege_europe', 'ARPEGE (Météo-France)', 1],
-  ['icon_eu', 'ICON-EU (DWD)', 1],
-  ['ecmwf_ifs025', 'ECMWF IFS', 1.5],
-  ['gfs_seamless', 'GFS (NOAA)', 0.5]
+  // id Open-Meteo, libellé, poids de base (finesse de maille), nom court, couleur
+  ['meteofrance_arome_france_hd', 'AROME HD 1,3 km (Météo-France)', 3, 'AROME HD', '#2563c9'],
+  ['meteofrance_arome_france', 'AROME 2,5 km (Météo-France)', 2, 'AROME', '#0f9d8a'],
+  ['icon_d2', 'ICON-D2 2 km (DWD)', 2, 'ICON-D2', '#7c3aed'],
+  ['meteofrance_arpege_europe', 'ARPEGE (Météo-France)', 1, 'ARPEGE', '#e07a1f'],
+  ['icon_eu', 'ICON-EU (DWD)', 1, 'ICON-EU', '#d9473a'],
+  ['ecmwf_ifs025', 'ECMWF IFS', 1.5, 'ECMWF', '#8a6d3b'],
+  ['gfs_seamless', 'GFS (NOAA)', 0.5, 'GFS', '#64748b']
 ];
+// Poids dynamiques (base × fiabilité mesurée). Vide = poids de base.
+let WEIGHTS = {};
+const setWeights = w => { WEIGHTS = w || {}; };
+const wOf = (id, base) => WEIGHTS[id] ?? base;
+// « Vérité » automatique : analyse à très courte échéance des modèles qui assimilent le radar
+const TRUTH = ['meteofrance_arome_france_hd', 'meteofrance_arome_france', 'icon_d2'];
 const ENS_MODELS = [['icon_d2', 'ICON-D2 ensemble'], ['icon_eu', 'ICON-EU ensemble'], ['ecmwf_ifs025', 'ECMWF ensemble']];
 const WET = 0.2;          // mm/h : seuil « ça mouille »
 const HOUR = 3600e3;
@@ -70,7 +76,8 @@ function windowHours(start, durMin, marginMin = 15) {
 function analyseTrip(det, ens, start, durMin) {
   const { precipT, instT } = windowHours(start, durMin);
   const rows = [];
-  for (const [id, label, w] of MODELS) {
+  for (const [id, label, base] of MODELS) {
+    const w = wOf(id, base);
     const m = det.models[id]; if (!m) continue;
     const at = (arr, ks) => ks.map(k => det.idx.has(k) ? arr?.[det.idx.get(k)] : null).filter(v => v != null);
     const pr = at(m.precipitation, precipT), te = at(m.temperature_2m, instT), ap = at(m.apparent_temperature, instT);
@@ -137,20 +144,80 @@ function dayProfile(det, ens, day, h0 = 6, h1 = 22) {
   const out = [];
   for (let h = h0; h <= h1; h++) {
     const t = new Date(day); t.setHours(h, 0, 0, 0); const k = key(new Date(+t + HOUR)); // pluie de h à h+1
-    const kt = key(t); const vals = [], temps = [];
-    for (const [id, , w] of MODELS) { const m = det.models[id]; if (!m) continue;
-      if (det.idx.has(k)) vals.push([m.precipitation[det.idx.get(k)], w]);
+    const kt = key(t); const vals = [], temps = [], per = {};
+    for (const [id, , base] of MODELS) { const w = wOf(id, base); const m = det.models[id]; if (!m) continue;
+      if (det.idx.has(k)) { const v = m.precipitation[det.idx.get(k)]; vals.push([v, w]); if (v != null) per[id] = v; }
       if (det.idx.has(kt)) temps.push([m.temperature_2m?.[det.idx.get(kt)], w]); }
     let p = null;
     if (ens) { const ps = []; for (const [id] of ENS_MODELS) { const mem = ens.models[id]; if (!mem || !ens.idx.has(k)) continue;
       const v = mem.map(a => a[ens.idx.get(k)]).filter(x => x != null); if (v.length) ps.push(v.filter(x => x >= WET).length / v.length); }
       if (ps.length) p = ps.reduce((a, b) => a + b) / ps.length; }
-    out.push({ h, rain: wMedian(vals), temp: wMedian(temps), p });
+    out.push({ h, rain: wMedian(vals), temp: wMedian(temps), p, per });
   }
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { analyseTrip, parseDet, parseEns, dayProfile, windowHours, key, MODELS, ENS_MODELS };
+/* ---------- mesure de fiabilité ---------- */
+const median = a => { const b = a.filter(v => v != null).sort((x, y) => x - y); if (!b.length) return null; const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+// Previous Runs API : precipitation_<modèle> = run le plus récent, precipitation_previous_day1_<modèle> = run de la veille
+function parsePrev(json) {
+  const h = json.hourly, idx = new Map(h.time.map((t, i) => [t, i])), d0 = {}, d1 = {};
+  for (const [id] of MODELS) {
+    const a = h[`precipitation_${id}`], b = h[`precipitation_previous_day1_${id}`];
+    if (a && a.some(x => x != null)) d0[id] = a;
+    if (b && b.some(x => x != null)) d1[id] = b;
+  }
+  return { time: h.time, idx, d0, d1 };
+}
+// Score auto : prévision de la veille vs analyse courte échéance, heures 6h–22h, 30 jours.
+// CSI (indice de réussite sur les heures pluvieuses), lissé vers 0,4 pour éviter les extrêmes sur peu d'événements.
+function autoSkill(prev, now = new Date(), h0 = 6, h1 = 22) {
+  const res = {};
+  for (const [id] of MODELS) {
+    const f = prev.d1[id]; if (!f) continue;
+    let H = 0, M = 0, F = 0, N = 0, ae = 0;
+    prev.time.forEach((t, i) => {
+      const d = parseLocal(t); if (d > now) return;
+      const hr = d.getHours(); if (hr < h0 || hr > h1) return;
+      const o = median(TRUTH.filter(m => m !== id).map(m => prev.d0[m]?.[i])); // sans le modèle noté lui-même if (o == null || f[i] == null) return;
+      const fw = f[i] >= WET, ow = o >= WET;
+      if (fw && ow) H++; else if (ow) M++; else if (fw) F++; else N++;
+      ae += Math.abs(Math.min(f[i], 5) - Math.min(o, 5));
+    });
+    const n = H + M + F + N; if (!n) continue;
+    res[id] = { H, M, F, N, n, csi: (H + 2) / (H + M + F + 5), mae: ae / n };
+  }
+  return res;
+}
+// Retours d'Antoine : [{t, wet, preds:{modèle: mm/h max prévu la veille}}]
+function userSkill(obs) {
+  const res = {};
+  for (const [id] of MODELS) {
+    let n = 0, ok = 0;
+    for (const o of obs) { if (o.skip || o.preds?.[id] == null) continue; n++; if ((o.preds[id] >= WET) === o.wet) ok++; }
+    if (n) res[id] = { n, ok, acc: (ok + 1.4) / (n + 2) };
+  }
+  return res;
+}
+// Poids final = base × (fiabilité relative)². Les retours prennent le relais : alpha = n/(n+10).
+function computeWeights(auto, user) {
+  const ids = MODELS.map(m => m[0]);
+  const rel = (o, k) => { const v = ids.filter(i => o[i]).map(i => o[i][k]); const m = v.length ? v.reduce((a, b) => a + b) / v.length : 0; const r = {}; for (const i of ids) r[i] = o[i] && m ? o[i][k] / m : 1; return r; };
+  const ra = rel(auto, 'csi'), ru = rel(user, 'acc');
+  const nU = Math.max(0, ...ids.map(i => user[i]?.n || 0)), alpha = nU / (nU + 10);
+  const W = {}, R = {};
+  for (const [id, , base] of MODELS) { R[id] = (1 - alpha) * ra[id] + alpha * ru[id]; W[id] = base * R[id] * R[id]; }
+  return { W, R, alpha, nU };
+}
+function tripPreds(prev, start, durMin) {
+  const { precipT } = windowHours(start, durMin), out = {};
+  for (const [id] of MODELS) { const f = prev?.d1[id]; if (!f) continue;
+    const v = precipT.map(k => prev.idx.has(k) ? f[prev.idx.get(k)] : null).filter(x => x != null);
+    if (v.length) out[id] = Math.max(...v); }
+  return out;
+}
+
+if (typeof module !== 'undefined') module.exports = { analyseTrip, parseDet, parseEns, dayProfile, windowHours, key, MODELS, ENS_MODELS, parsePrev, autoSkill, userSkill, computeWeights, tripPreds, setWeights };
 
 /* ======================= Interface ======================= */
 if (typeof document !== 'undefined') {
@@ -177,11 +244,56 @@ if (typeof document !== 'undefined') {
     const vars = 'precipitation,temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m';
     const u1 = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=${vars}&models=${MODELS.map(m => m[0]).join(',')}&timezone=Europe%2FParis&past_days=1&forecast_days=3`;
     const u2 = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${lat}&longitude=${lon}&hourly=precipitation&models=${ENS_MODELS.map(m => m[0]).join(',')}&timezone=Europe%2FParis&forecast_days=3`;
-    const [a, b] = await Promise.allSettled([fetch(u1).then(r => r.ok ? r.json() : Promise.reject(r.status)), fetch(u2).then(r => r.ok ? r.json() : Promise.reject(r.status))]);
+    const u3 = `https://previous-runs-api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=precipitation,precipitation_previous_day1&models=${MODELS.map(m => m[0]).join(',')}&timezone=Europe%2FParis&past_days=30&forecast_days=1`;
+    const get = u => fetch(u).then(r => r.ok ? r.json() : Promise.reject(r.status));
+    const [a, b, c] = await Promise.allSettled([get(u1), get(u2), get(u3)]);
     if (a.status !== 'fulfilled') { $('#status').textContent = 'Impossible de joindre Open-Meteo. Vérifie la connexion puis réessaie.'; return; }
-    data = { det: parseDet(a.value), ens: b.status === 'fulfilled' ? parseEns(b.value) : null, at: new Date() };
+    let prev = null; try { if (c.status === 'fulfilled') prev = parsePrev(c.value); } catch {}
+    data = { det: parseDet(a.value), ens: b.status === 'fulfilled' ? parseEns(b.value) : null, prev, auto: prev ? autoSkill(prev) : {}, at: new Date() };
+    reweight();
     if (dayOffset == null) { const n = new Date(), [hh, mm] = cfg.h2.split(':').map(Number); dayOffset = n.getHours() * 60 + n.getMinutes() > hh * 60 + mm + 30 ? 1 : 0; }
     render();
+  }
+
+  // Retours après trajet, gardés sur le téléphone
+  const loadObs = () => { try { return JSON.parse(localStorage.getItem('velo-obs') || '[]'); } catch { return []; } };
+  const saveObs = o => { try { localStorage.setItem('velo-obs', JSON.stringify(o.slice(-400))); } catch {} };
+  function reweight() { const user = userSkill(loadObs()); data.user = user; data.wt = computeWeights(data.auto, user); setWeights(data.wt.W); }
+
+  function pendingTrips() {
+    const obs = new Set(loadObs().map(o => o.t)), out = [], now = new Date();
+    for (let d = 0; d < 7 && out.length < 4; d++) {
+      const day = new Date(); day.setHours(0, 0, 0, 0); day.setDate(day.getDate() - d);
+      if (day.getDay() === 0 || day.getDay() === 6) continue;
+      for (const [lab, hm] of [['retour', cfg.h2], ['aller', cfg.h1]]) {
+        const s0 = at(day, hm); if (+s0 + cfg.dur * 60e3 > now || obs.has(key(s0) + hm)) continue;
+        out.push({ s0, lab, id: key(s0) + hm });
+      }
+    }
+    return out.slice(0, 4);
+  }
+  function renderFeedback() {
+    const P = pendingTrips(), n = loadObs().filter(o => !o.skip).length;
+    $('#fb').innerHTML = (P.length ? P.map(p => `<div class="fbrow"><span>${esc(p.s0.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }))} · ${p.lab} ${esc(cfg[p.lab === 'aller' ? 'h1' : 'h2'])}</span>
+      <span class="fbb"><button data-id="${p.id}" data-t="${+p.s0}" data-v="1">Il a plu</button><button data-id="${p.id}" data-t="${+p.s0}" data-v="0">Sec</button><button data-id="${p.id}" data-t="${+p.s0}" data-v="x" aria-label="Pas roulé">–</button></span></div>`).join('')
+      : '<p class="muted">Rien à noter pour l\'instant. Reviens après ton prochain trajet.</p>') +
+      `<p class="muted">${n} retour${n > 1 ? 's' : ''} enregistré${n > 1 ? 's' : ''} · ils comptent pour ${Math.round((data.wt?.alpha || 0) * 100)} % dans la fiabilité (la moitié à partir de 10 retours).</p>`;
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('#fb button'); if (!b || !data) return;
+    const s0 = new Date(+b.dataset.t), o = loadObs();
+    o.push(b.dataset.v === 'x' ? { t: b.dataset.id, skip: true } : { t: b.dataset.id, wet: b.dataset.v === '1', preds: tripPreds(data.prev, s0, +cfg.dur) });
+    saveObs(o); reweight(); render();
+  });
+
+  function renderRel() {
+    const A = data.auto || {}, U = data.user || {}, W = data.wt?.W || {}, tot = Object.values(W).reduce((a, b) => a + b, 0) || 1;
+    const rows = MODELS.filter(([id]) => data.det.models[id]).map(([id, , base, short, col]) => {
+      const a = A[id], u = U[id];
+      return `<tr><td><i class="sw" style="background:${col}"></i>${short}</td><td class="n"><b>${Math.round((W[id] ?? base) / tot * 100)} %</b></td><td class="n">${a ? Math.round(a.csi * 100) + ' %' : '–'}</td><td class="n">${u ? `${u.ok}/${u.n}` : '–'}</td><td class="n">${a ? `${a.H}/${a.H + a.M}` : '–'}</td><td class="n">${a ? a.F : '–'}</td></tr>`;
+    }).join('');
+    $('#rel').innerHTML = `<table><thead><tr><th>Modèle</th><th class="n">Poids</th><th class="n">Réussite</th><th class="n">Retours</th><th class="n">Averses vues</th><th class="n">Fausses al.</th></tr></thead><tbody>${rows}</tbody></table>
+      <p class="muted">${data.prev ? `Sur les 30 derniers jours (6h–22h), prévision de la veille comparée à l'analyse à très courte échéance d'AROME HD, AROME et ICON-D2, qui intègrent le radar : c'est une approximation de la pluie réelle, pas une mesure.` : 'Historique des prévisions indisponible : poids de base appliqués.'} Réussite = averses bien prévues ÷ (averses + ratés + fausses alertes).</p>`;
   }
 
   const at = (day, hm) => { const [h, m] = hm.split(':').map(Number); const d = new Date(day); d.setHours(h, m, 0, 0); return d; };
@@ -215,24 +327,33 @@ if (typeof document !== 'undefined') {
       `<b>${LV[lvl][0]}</b><span>${day.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })} · aller ${cfg.h1}, retour ${cfg.h2}</span>`;
     $('#trips').innerHTML = tripCard('Aller', A, go < now - 30 * 60e3) + tripCard('Retour', R, false);
     drawProfile(dayProfile(data.det, data.ens, day), [go.getHours() + go.getMinutes() / 60, back.getHours() + back.getMinutes() / 60]);
+    renderRel(); renderFeedback();
     $('#status').textContent = `Mis à jour à ${data.at.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} · ${Object.keys(data.det.models).length} modèles${data.ens ? ` + ${Object.keys(data.ens.models).length} ensembles` : ' (ensembles indisponibles)'}`;
   }
 
   function drawProfile(P, marks) {
-    const s = $('#chart'); const draw = () => {
+    const s = $('#chart'), W8 = WEIGHTS, act = MODELS.filter(([id]) => P.some(p => p.per[id] != null));
+    const wmax = Math.max(...act.map(([id, , b]) => W8[id] ?? b), 0.001), tot = act.reduce((t, [id, , b]) => t + (W8[id] ?? b), 0) || 1;
+    const draw = () => {
       const W = s.clientWidth, H = s.clientHeight, top = 18, bot = 40, x0 = 6, n = P.length, bw = (W - x0 * 2) / n;
-      const max = Math.max(2, ...P.map(p => p.rain || 0)), y = v => H - bot - (v / max) * (H - top - bot);
+      const max = Math.max(2, ...P.flatMap(p => [p.rain || 0, ...Object.values(p.per)].map(v => Math.min(v, 8)))), y = v => H - bot - (Math.min(v, 8) / max) * (H - top - bot);
       let g = '';
       for (const m of marks) { const x = x0 + (m - P[0].h) * bw; g += `<rect x="${x}" y="${top - 6}" width="${bw * cfg.dur / 60}" height="${H - bot - top + 6}" class="win"/>`; }
       P.forEach((p, i) => { const x = x0 + i * bw;
-        if (p.rain) g += `<rect x="${x + 2}" y="${y(p.rain)}" width="${bw - 4}" height="${H - bot - y(p.rain)}" rx="2" class="bar" style="opacity:${0.35 + 0.65 * (p.p ?? 0.5)}"/>`;
+        if (p.rain) g += `<rect x="${x + 2}" y="${y(p.rain)}" width="${bw - 4}" height="${H - bot - y(p.rain)}" rx="2" class="bar" style="opacity:${0.25 + 0.45 * (p.p ?? 0.5)}"/>`;
         if (W > 420 || i % 2 === 0) g += `<text x="${x + bw / 2}" y="${H - bot + 15}" class="lb">${p.h}h</text>`;
-        if (p.temp != null && (W > 520 || i % 2 === 0)) g += `<text x="${x + bw / 2}" y="${H - 6}" class="tp">${Math.round(p.temp)}°</text>`;
-        if (p.p != null && p.p >= 0.15 && W > 420) g += `<text x="${x + bw / 2}" y="${(p.rain ? y(p.rain) : H - bot) - 5}" class="pp">${Math.round(p.p * 100)}%</text>`; });
+        if (p.temp != null && (W > 520 || i % 2 === 0)) g += `<text x="${x + bw / 2}" y="${H - 6}" class="tp">${Math.round(p.temp)}°</text>`; });
+      // Courbes concurrentes : opacité et épaisseur selon le poids du modèle (les plus fiables dessinées en dernier)
+      for (const [id, , b, , col] of [...act].sort((u, v) => (W8[u[0]] ?? u[2]) - (W8[v[0]] ?? v[2]))) {
+        const r = (W8[id] ?? b) / wmax, pts = P.map((p, i) => p.per[id] == null ? null : `${(x0 + (i + 0.5) * bw).toFixed(1)},${y(p.per[id]).toFixed(1)}`).filter(Boolean).join(' ');
+        g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="${(1 + 2.5 * r).toFixed(1)}" stroke-linejoin="round" stroke-opacity="${(0.15 + 0.85 * r).toFixed(2)}"/>`;
+      }
       g += `<line x1="0" x2="${W}" y1="${H - bot}" y2="${H - bot}" class="ax"/>`;
       s.innerHTML = g; };
     draw(); if (s._ro) s._ro.disconnect();
     s._ro = new ResizeObserver(draw); s._ro.observe(s);
+    $('#legend').innerHTML = [...act].sort((u, v) => (W8[v[0]] ?? v[2]) - (W8[u[0]] ?? u[2])).map(([id, , b, short, col]) => { const r = (W8[id] ?? b) / wmax;
+      return `<span style="opacity:${(0.45 + 0.55 * r).toFixed(2)}"><i class="sw" style="background:${col}"></i>${short} ${Math.round((W8[id] ?? b) / tot * 100)} %</span>`; }).join('');
   }
 
   // Réglages

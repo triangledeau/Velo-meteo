@@ -56,12 +56,16 @@ header button{background:transparent;color:#e9f5ef;border-color:#ffffff40}
 .fig{position:relative;height:210px;background:var(--card);border:1px solid var(--line);border-radius:16px;margin-bottom:8px}
 .fig>svg{position:absolute;inset:0;width:100%;height:100%}
 .bar{fill:var(--rain)}.win{fill:var(--mid);opacity:.18}.ax{stroke:var(--line)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;margin:2px 0 6px}.legend span{white-space:nowrap}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.bar{fill:light-dark(#9fb3c8,#4a5b70)}
 .lb,.tp,.pp{font-size:12px;text-anchor:middle;fill:var(--mut)}.tp{fill:var(--ink)}.pp{fill:var(--rain);font-size:11px}
 h2{font-size:20px;margin:28px 0 10px}
 </style>
   <h2>Pluie heure par heure</h2>
   <div class="fig"><svg id="chart" role="img" aria-label="Pluie médiane par heure, température en bas"></svg></div>
-  <p class="muted">Barres : pluie médiane des modèles (mm/h), plus foncées quand les scénarios sont d'accord. Bandes ambrées : tes créneaux de trajet. En bas : température.</p>
+  <div id="legend" class="legend"></div>
+  <p class="muted">Courbes : pluie prévue par chaque modèle (mm/h), d'autant plus visible que le modèle est fiable. Barres : consensus pondéré, plus foncé quand les scénarios d'ensemble sont d'accord. Bandes ambrées : tes trajets. En bas : température.</p>
 
 <style>
 #trips{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}
@@ -84,6 +88,17 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;b
 #cfg .wide{grid-column:1/-1}
 #cfg button{background:var(--deep);color:#fff;border:0}
 </style>
+<style>
+.fbrow{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.fbb{display:flex;gap:6px}
+#rel,#fb{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px}
+#rel table{font-size:13px}#rel td,#rel th{white-space:nowrap;padding:6px 6px}
+</style>
+  <h2>Après ton trajet</h2>
+  <div id="fb"></div>
+  <h2>Fiabilité des modèles</h2>
+  <div id="rel" class="scroll" style="overflow-x:auto"></div>
+
   <h2>Réglages</h2>
   <form id="cfg">
     <label class="wide">Départ<input name="from" autocomplete="street-address"></label>
@@ -95,7 +110,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;b
   </form>
 
   <h2>Comment c'est calculé</h2>
-  <p>Au lieu d'une seule source, la page interroge 7 modèles (AROME HD et AROME de Météo-France, ARPEGE, ICON-D2 et ICON-EU allemands, ECMWF, GFS), pondérés selon leur finesse, plus trois prévisions d'ensemble (des dizaines de scénarios chacune). Le risque de pluie mêle l'accord des modèles et la part de scénarios pluvieux sur ton créneau, élargi de 15 min de chaque côté. La confiance baisse quand modèles et scénarios divergent.</p>
+  <p>Au lieu d'une seule source, la page interroge 7 modèles (AROME HD et AROME de Météo-France, ARPEGE, ICON-D2 et ICON-EU allemands, ECMWF, GFS), pondérés selon leur finesse et leur fiabilité mesurée (30 derniers jours, puis tes retours), plus trois prévisions d'ensemble (des dizaines de scénarios chacune). Le risque de pluie mêle l'accord des modèles et la part de scénarios pluvieux sur ton créneau, élargi de 15 min de chaque côté. La confiance baisse quand modèles et scénarios divergent.</p>
   <p>Seuils : « plutôt pas » si pluie probable (≥ 60 %) d'au moins 1 mm/h ou verglas probable (≤ 0 °C sur sol mouillé) ; « bien équipé » dès 30 % de risque, risque de gel ou ressenti ≤ 0 °C.</p>
   <p class="muted">Données <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0), adresses Base Adresse Nationale. Pour la pluie dans l'heure, regarde aussi le <a href="https://meteofrance.com/previsions-meteo-france/blois/41000">radar Météo-France</a>.</p>
 </main>
