@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f3d3a">
+<title>Vélo ou pas ?</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: utilitaire, net, lisible d'un coup d'œil avant de partir
+   IDEA: panneau de signalisation cyclable — un verdict, deux trajets
+   PICTURE: bandeau verdict coloré + profil horaire de la pluie
+   COLOUR/TYPE: vert sapin profond, ambre, corail ; Inter Tight + Inter
+   LAYOUT: une colonne mobile, deux cartes côte à côte au-delà de 700px */
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f4,#0d1614);--card:light-dark(#fff,#15211f);--ink:light-dark(#15211f,#e8efec);--mut:light-dark(#5c6b67,#93a39e);--line:light-dark(#dfe5e2,#263532);--deep:#0f3d3a;--go:#1f8a5b;--mid:#d98b14;--no:#d9473a;--rain:light-dark(#2563c9,#6ea2ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,.verdict b,.kpis b{font-family:"Inter Tight",Inter,sans-serif}
+.wrap{max-width:900px;margin:auto;padding:0 max(4vw,14px) 40px}
+.muted{color:var(--mut);font-size:14px}
+button,input{font:inherit;font-size:16px}
+button{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 14px;cursor:pointer}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--rain);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:var(--deep);color:#e9f5ef;padding:18px max(4vw,14px) 0}
+header .top{max-width:900px;margin:auto;display:flex;justify-content:space-between;align-items:center;gap:10px}
+header h1{font-size:20px;margin:0}
+header button{background:transparent;color:#e9f5ef;border-color:#ffffff40}
+.days{max-width:900px;margin:14px auto 0;display:flex;gap:6px}
+.days button{background:transparent;color:#cfe6dc;border:0;border-radius:10px 10px 0 0;flex:1;padding:0 6px;font-size:15px;white-space:nowrap}
+.days button[aria-pressed=true]{background:var(--bg);color:var(--ink);font-weight:500}
+.verdict{margin:18px 0 6px;padding:22px;border-radius:16px;background:var(--card);border:1px solid var(--line);display:grid;gap:4px}
+.verdict b{font-size:clamp(34px,8vw,52px);line-height:1.05}
+.verdict span{color:var(--mut)}
+.verdict.go{background:var(--go);color:#fff;border:0}.verdict.mid{background:var(--mid);color:#1d1300;border:0}.verdict.no{background:var(--no);color:#fff;border:0}
+.verdict.go span,.verdict.no span{color:#ffffffd0}.verdict.mid span{color:#1d1300c0}
+#status{margin:4px 0 18px}
+</style>
+<header>
+  <div class="top"><h1>Vélo ou pas ?</h1><button id="refresh" aria-label="Actualiser">Actualiser</button></div>
+  <nav class="days"><button aria-pressed="true">Aujourd'hui</button><button>Demain</button><button>Après-demain</button></nav>
+</header>
+<main class="wrap">
+  <section id="verdict" class="verdict" aria-live="polite"><b>…</b><span>Chargement des prévisions</span></section>
+  <p id="status" class="muted">Récupération des prévisions…</p>
+
+<style>
+.fig{position:relative;height:210px;background:var(--card);border:1px solid var(--line);border-radius:16px;margin-bottom:8px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.bar{fill:var(--rain)}.win{fill:var(--mid);opacity:.18}.ax{stroke:var(--line)}
+.lb,.tp,.pp{font-size:12px;text-anchor:middle;fill:var(--mut)}.tp{fill:var(--ink)}.pp{fill:var(--rain);font-size:11px}
+h2{font-size:20px;margin:28px 0 10px}
+</style>
+  <h2>Pluie heure par heure</h2>
+  <div class="fig"><svg id="chart" role="img" aria-label="Pluie médiane par heure, température en bas"></svg></div>
+  <p class="muted">Barres : pluie médiane des modèles (mm/h), plus foncées quand les scénarios sont d'accord. Bandes ambrées : tes créneaux de trajet. En bas : température.</p>
+
+<style>
+#trips{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}
+.trip{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--line);border-radius:14px;padding:16px}
+.trip.go{border-left-color:var(--go)}.trip.mid{border-left-color:var(--mid)}.trip.no{border-left-color:var(--no)}.trip.passed{opacity:.6}
+.trip h3{margin:0 0 10px;font-size:20px;display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.tag{font-size:14px;font-weight:600;color:var(--mut)}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px}
+.kpis b{display:block;font-size:24px;white-space:nowrap}.kpis span{font-size:13px;color:var(--mut)}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--rain)}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left}.n{text-align:right;white-space:nowrap}
+</style>
+  <h2>Tes trajets</h2>
+  <div id="trips"></div>
+
+<style>
+#cfg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+#cfg label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
+#cfg input{min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--bg);color:var(--ink)}
+#cfg .wide{grid-column:1/-1}
+#cfg button{background:var(--deep);color:#fff;border:0}
+</style>
+  <h2>Réglages</h2>
+  <form id="cfg">
+    <label class="wide">Départ<input name="from" autocomplete="street-address"></label>
+    <label class="wide">Arrivée<input name="to"></label>
+    <label>Départ aller<input name="h1" type="time"></label>
+    <label>Départ retour<input name="h2" type="time"></label>
+    <label>Durée du trajet (min)<input name="dur" type="number" min="5" max="120" inputmode="numeric"></label>
+    <div class="wide"><button type="submit">Enregistrer</button> <span id="cfgmsg" class="muted"></span></div>
+  </form>
+
+  <h2>Comment c'est calculé</h2>
+  <p>Au lieu d'une seule source, la page interroge 7 modèles (AROME HD et AROME de Météo-France, ARPEGE, ICON-D2 et ICON-EU allemands, ECMWF, GFS), pondérés selon leur finesse, plus trois prévisions d'ensemble (des dizaines de scénarios chacune). Le risque de pluie mêle l'accord des modèles et la part de scénarios pluvieux sur ton créneau, élargi de 15 min de chaque côté. La confiance baisse quand modèles et scénarios divergent.</p>
+  <p>Seuils : « plutôt pas » si pluie probable (≥ 60 %) d'au moins 1 mm/h ou verglas probable (≤ 0 °C sur sol mouillé) ; « bien équipé » dès 30 % de risque, risque de gel ou ressenti ≤ 0 °C.</p>
+  <p class="muted">Données <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0), adresses Base Adresse Nationale. Pour la pluie dans l'heure, regarde aussi le <a href="https://meteofrance.com/previsions-meteo-france/blois/41000">radar Météo-France</a>.</p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
